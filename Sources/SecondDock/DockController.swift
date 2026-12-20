@@ -48,6 +48,8 @@ final class DockController {
     private var monitors: [Any] = []
     private var cancellables = Set<AnyCancellable>()
     private var timer: Timer?
+    private var stacks: StackController!
+    private var lastShownFrame: NSRect = .zero
 
     init(store: DockStore) {
         self.store = store
@@ -57,6 +59,8 @@ final class DockController {
         let host = DockHostingView(rootView: DockView(store: store, ui: ui))
         host.sizingOptions = []
         panel.contentView = host
+        stacks = StackController(ui: ui, dockPanel: panel)
+        store.activationHandler = { [weak self] item, anchor in self?.activate(item, anchor: anchor) }
 
         store.objectWillChange
             .receive(on: DispatchQueue.main)
@@ -152,6 +156,14 @@ final class DockController {
         guard let p = placement() else { return }
         let available = store.edge.isHorizontal ? p.visibleFrame.width : p.visibleFrame.height
         if ui.availableLength != available { ui.availableLength = available }
+        ui.dockScreenRect = hotRect(p.shown, p.metrics)
+
+        // Close an open stack if the dock moved or its folder was removed.
+        if p.shown != lastShownFrame {
+            lastShownFrame = p.shown
+            stacks.close()
+        }
+        stacks.closeIfRemoved(from: store.items)
 
         if store.autoHide && isHidden {
             panel.setFrame(p.hidden, display: false)
@@ -162,6 +174,21 @@ final class DockController {
             panel.setFrame(p.shown, display: true)
             panel.alphaValue = 1
             panel.orderFrontRegardless()
+        }
+    }
+
+    // MARK: - Clicks
+
+    private func activate(_ item: DockItem, anchor: NSRect) {
+        if store.opensAsStack(item), let p = placement() {
+            ui.pointer = nil
+            // Leave room for the magnified icon so the stack doesn't cover it.
+            stacks.toggle(item, anchor: anchor, edge: store.edge,
+                          clearance: p.metrics.padding + p.metrics.growth + 10,
+                          visibleFrame: p.visibleFrame)
+        } else {
+            stacks.close()
+            store.open(item)
         }
     }
 
@@ -200,7 +227,7 @@ final class DockController {
             return
         }
         let near = hotRect(p.shown, p.metrics).insetBy(dx: -12, dy: -12).contains(mouse)
-        if near || ui.dropIndex != nil || NSEvent.pressedMouseButtons != 0 {
+        if near || ui.dropIndex != nil || ui.stackOpen || ui.draggingID != nil || NSEvent.pressedMouseButtons != 0 {
             lastNearDock = Date()
         } else if Date().timeIntervalSince(lastNearDock) > 0.6 {
             hide()

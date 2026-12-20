@@ -10,6 +10,12 @@ final class DockUIState: ObservableObject {
     @Published var dropIndex: Int?
     /// Length of the screen edge the dock sits on.
     @Published var availableLength: CGFloat = 10_000
+    /// The dock item currently being dragged, shown faded in place.
+    @Published var draggingID: String?
+    /// The dock strip in screen coordinates; dropping an icon outside it removes the icon.
+    var dockScreenRect: CGRect = .zero
+    /// While a stack is open, the dock stays visible even with auto-hide on.
+    var stackOpen = false
 }
 
 extension DockEdge {
@@ -73,7 +79,8 @@ struct DockView: View {
                          metrics: m,
                          scale: index < scales.count ? scales[index] : 1,
                          isRunning: store.isRunning(item),
-                         store: store)
+                         store: store,
+                         ui: ui)
         }
 
         Group {
@@ -160,6 +167,7 @@ struct DockItemView: View {
     let scale: CGFloat
     let isRunning: Bool
     let store: DockStore
+    let ui: DockUIState
 
     var body: some View {
         let m = metrics
@@ -183,18 +191,9 @@ struct DockItemView: View {
                                 y: m.edge.outward.height * dotOffset)
                 }
             }
-            .contentShape(Rectangle())
-            .onTapGesture { store.open(item) }
-            .onDrag { NSItemProvider(object: item.url as NSURL) }
-            .contextMenu {
-                Button("Open") { store.open(item) }
-                if isRunning {
-                    Button("Quit") { store.quit(item) }
-                }
-                Divider()
-                Button("Show in Finder") { store.reveal(item) }
-                Button("Remove from Dock") { store.remove(item) }
-            }
+            .opacity(ui.draggingID == item.id ? 0.35 : 1)
+            // Clicks, right-click menu and dragging (including drag-off-to-remove) live in AppKit.
+            .overlay(DockItemInteraction(item: item, store: store, ui: ui))
     }
 }
 

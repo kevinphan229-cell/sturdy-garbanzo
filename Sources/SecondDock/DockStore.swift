@@ -15,6 +15,8 @@ struct DockItem: Identifiable, Equatable {
     let name: String
     let bundleID: String?
     let icon: NSImage
+    /// A plain folder (not an app or other package): can open as a stack.
+    let isFolder: Bool
 
     var id: String { url.path }
     var isApp: Bool { url.pathExtension.lowercased() == "app" }
@@ -27,6 +29,8 @@ struct DockItem: Identifiable, Equatable {
         name = display
         bundleID = url.pathExtension.lowercased() == "app" ? Bundle(url: url)?.bundleIdentifier : nil
         icon = NSWorkspace.shared.icon(forFile: url.path)
+        let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .isPackageKey])
+        isFolder = (values?.isDirectory ?? false) && !(values?.isPackage ?? false)
     }
 
     static func == (lhs: DockItem, rhs: DockItem) -> Bool { lhs.url == rhs.url }
@@ -42,6 +46,7 @@ final class DockStore: ObservableObject {
         static let magnification = "magnification"
         static let autoHide = "autoHide"
         static let display = "displayID"
+        static let finderFolders = "finderFolders"
     }
 
     private static let defaultPaths = [
@@ -50,6 +55,7 @@ final class DockStore: ObservableObject {
         "/System/Applications/Notes.app",
         "/System/Applications/Calendar.app",
         "/System/Applications/System Settings.app",
+        NSHomeDirectory() + "/Downloads",
     ]
 
     private let defaults = UserDefaults.standard
@@ -74,6 +80,10 @@ final class DockStore: ObservableObject {
     @Published var displayID: UInt32 {
         didSet { defaults.set(Int(displayID), forKey: Key.display) }
     }
+    /// Folders the user chose to open in Finder instead of as a stack.
+    @Published var finderFolderPaths: Set<String> {
+        didSet { defaults.set(Array(finderFolderPaths), forKey: Key.finderFolders) }
+    }
     @Published private(set) var runningBundleIDs: Set<String> = []
 
     init() {
@@ -92,6 +102,7 @@ final class DockStore: ObservableObject {
         magnification = mag >= 1 ? mag : 1.6
         autoHide = d.bool(forKey: Key.autoHide)
         displayID = UInt32(truncatingIfNeeded: d.integer(forKey: Key.display))
+        finderFolderPaths = Set(d.stringArray(forKey: Key.finderFolders) ?? [])
 
         NSWorkspace.shared.publisher(for: \.runningApplications, options: [.initial, .new])
             .map { Set($0.compactMap(\.bundleIdentifier)) }
@@ -110,7 +121,27 @@ final class DockStore: ObservableObject {
         return runningBundleIDs.contains(id)
     }
 
+    func opensAsStack(_ item: DockItem) -> Bool {
+        item.isFolder && !finderFolderPaths.contains(item.id)
+    }
+
+    func setOpensAsStack(_ item: DockItem, _ asStack: Bool) {
+        if asStack { finderFolderPaths.remove(item.id) } else { finderFolderPaths.insert(item.id) }
+    }
+
     // MARK: - Actions
+
+    /// Set by the dock controller so clicks can open stacks next to the clicked icon.
+    var activationHandler: ((DockItem, NSRect) -> Void)?
+
+    /// A click on a dock icon. `anchor` is the icon's rectangle in screen coordinates.
+    func activate(_ item: DockItem, anchor: NSRect) {
+        if let handler = activationHandler {
+            handler(item, anchor)
+        } else {
+            open(item)
+        }
+    }
 
     func open(_ item: DockItem) {
         if item.isApp {
